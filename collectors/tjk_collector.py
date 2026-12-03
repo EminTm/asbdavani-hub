@@ -5,17 +5,35 @@ from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
 
+try:
+    from curl_cffi import requests as c_requests
+    HAS_CURL_CFFI = True
+except Exception:
+    HAS_CURL_CFFI = False
+
 HUB_URL = os.environ["HUB_URL"].rstrip("/")
 INGEST_SECRET = os.environ["INGEST_SECRET"]
 BASE_TJK = "https://www.tjk.org"
-PROGRAM_URL = f"{BASE_TJK}/TR/YarisSever/Info/Page/GunlukYarisProgrami"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8",
 }
 
 TR_MAP = str.maketrans("İıŞşĞğÜüÖöÇç", "IiSsGgUuOoCc")
+
+
+def fetch_html(url: str) -> str:
+    if HAS_CURL_CFFI:
+        r = c_requests.get(url, impersonate="chrome", headers=HEADERS, timeout=25)
+        print(f"[curl_cffi] GET {url} -> {r.status_code} ({len(r.text)} chars)")
+        r.raise_for_status()
+        return r.text
+    r = requests.get(url, headers=HEADERS, timeout=25)
+    print(f"[requests] GET {url} -> {r.status_code} ({len(r.text)} chars)")
+    r.raise_for_status()
+    return r.text
 
 
 def slugify(text: str) -> str:
@@ -58,7 +76,7 @@ def expand_row_cells(tr):
 
 def extract_city_urls(html: str):
     matches = re.findall(
-        r'["\']([^"\']*GunlukYarisProgrami\?[^"\']*SehirId=\d+[^"\']*)["\']',
+        r'["\']([^"\']*GunlukYarisProgrami[^"\']*SehirId=\d+[^"\']*)["\']',
         html,
         flags=re.IGNORECASE,
     )
@@ -85,18 +103,31 @@ def parse_city_page(html: str, page_url: str, race_date: str):
 
     races_payloads = []
     tables = soup.find_all("table")
+    print(f"Parsing {track_name}: found {len(tables)} tables")
 
     for tbl in tables:
         rows = tbl.find_all("tr")
         if len(rows) < 2:
             continue
 
-        header_cells = expand_row_cells(rows[0])
+        header_idx = -1
+        header_cells = []
+        for idx_r, tr in enumerate(rows[:5]):
+            cells = expand_row_cells(tr)
+            low = [c.lower() for c in cells]
+            has_at = any(re.search(r"at\s*[i̇iı]sm", c) for c in low)
+            has_jok = any("jokey" in c for c in low)
+            if has_at and has_jok:
+                header_idx = idx_r
+                header_cells = cells
+                break
+
+        if header_idx < 0:
+            continue
+
         h_lower = [c.lower() for c in header_cells]
         idx_name = next((i for i, c in enumerate(h_lower) if re.search(r"at\s*[i̇iı]sm", c)), -1)
         idx_jockey = next((i for i, c in enumerate(h_lower) if "jokey" in c), -1)
-        if idx_name < 0 or idx_jockey < 0:
-            continue
 
         def col(pattern):
             return next((i for i, c in enumerate(h_lower) if re.search(pattern, c)), -1)
@@ -116,7 +147,7 @@ def parse_city_page(html: str, page_url: str, race_date: str):
 
         context_text = ""
         prev = tbl.find_previous(["h2", "h3", "h4", "div", "p"])
-        for _ in range(5):
+        for _ in range(6):
             if not prev:
                 break
             t = clean(prev.get_text(" "))
@@ -140,7 +171,7 @@ def parse_city_page(html: str, page_url: str, race_date: str):
             surface = "چمن" if "çim" in s_raw else ("خاکی" if "kum" in s_raw else "سنتتیک")
 
         horses = []
-        for tr in rows[1:]:
+        for tr in rows[header_idx + 1:]:
             cells = expand_row_cells(tr)
             if len(cells) <= idx_name:
                 continue
@@ -209,28 +240,28 @@ def parse_city_page(html: str, page_url: str, race_date: str):
 def main():
     tr_now = datetime.now(timezone(timedelta(hours=3)))
     race_date = tr_now.strftime("%Y-%m-%d")
+    tjk_date = tr_now.strftime("%d/%m/%Y")
+    program_url = f"{BASE_TJK}/TR/YarisSever/Info/Page/GunlukYarisProgrami?QueryParameter_Tarih={tjk_date}"
 
-    resp = requests.get(PROGRAM_URL, headers=HEADERS, timeout=25)
-    resp.raise_for_status()
-    main_html = resp.text
-
+    main_html = fetch_html(program_url)
     city_urls = extract_city_urls(main_html)
+    print(f"Found {len(city_urls)} city URLs: {city_urls[:3]}")
+
     all_payloads = []
     seen_race_ids = set()
 
-    for p in parse_city_page(main_html, PROGRAM_URL, race_date):
+    for p in parse_city_page(main_html, program_url, race_date):
         if p["race_id"] not in seen_race_ids:
             seen_race_ids.add(p["race_id"])
             all_payloads.append(p)
 
     for cu in city_urls:
         try:
-            r = requests.get(cu, headers=HEADERS, timeout=25)
-            if r.ok:
-                for p in parse_city_page(r.text, cu, race_date):
-                    if p["race_id"] not in seen_race_ids:
-                        seen_race_ids.add(p["race_id"])
-                        all_payloads.append(p)
+            html = fetch_html(cu)
+            for p in parse_city_page(html, cu, race_date):
+                if p["race_id"] not in seen_race_ids:
+                    seen_race_ids.add(p["race_id"])
+                    all_payloads.append(p)
         except Exception as e:
             print(f"Skip city {cu}: {e}")
 
