@@ -34,9 +34,9 @@ CREATE TABLE IF NOT EXISTS odds_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     race_id TEXT NOT NULL,
     normalized_name TEXT NOT NULL,
-    source TEXT NOT NULL,        -- مثلا: "unibet", "tjk_agf", "tjk_gny", "betfair"
-    raw_odds REAL,               -- ضریب اعشاری (مثلا 3.5)
-    raw_pct REAL,                -- درصد مستقیم (مثل AGF)
+    source TEXT NOT NULL,
+    raw_odds REAL,
+    raw_pct REAL,
     captured_at TEXT NOT NULL
 );
 
