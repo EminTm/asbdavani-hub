@@ -1,0 +1,12 @@
+name = "asbdavani-hub-api"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "asbdavani_hub_db"
+database_id = "YOUR_D1_DATABASE_ID"
+
+# اجرای خودکار هر ۱۰ دقیقه (برای فاز ۲)
+[triggers]
+crons = ["*/10 * * * *"]
