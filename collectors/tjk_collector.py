@@ -25,7 +25,7 @@ TR_MAP = str.maketrans("İıŞşĞğÜüÖöÇç", "IiSsGgUuOoCc")
 
 
 def fetch_html(url: str) -> str:
-    if HAS_CFFI := HAS_CURL_CFFI:
+    if HAS_CURL_CFFI:
         r = c_requests.get(url, impersonate="chrome", headers=HEADERS, timeout=25)
         print(f"[curl_cffi] GET {url} -> {r.status_code} ({len(r.text)} chars)")
         r.raise_for_status()
@@ -36,8 +36,12 @@ def fetch_html(url: str) -> str:
     return r.text
 
 
+def norm_tr(s: str) -> str:
+    return (s or "").replace("\u0307", "").translate(TR_MAP).lower().strip()
+
+
 def slugify(text: str) -> str:
-    s = text.translate(TR_MAP).lower()
+    s = norm_tr(text)
     s = re.sub(r"[^a-z0-9]+", "_", s).strip("_")
     return s or "tjk"
 
@@ -112,7 +116,6 @@ def parse_city_page(html: str, page_url: str, race_date: str):
 
     races_payloads = []
     tables = soup.find_all("table")
-    print(f"Parsing {track_name}: found {len(tables)} tables")
 
     for tbl in tables:
         rows = tbl.find_all("tr")
@@ -120,64 +123,64 @@ def parse_city_page(html: str, page_url: str, race_date: str):
             continue
 
         header_idx = -1
-        header_cells = []
-        for idx_r, tr in enumerate(rows[:5]):
+        header_norm = []
+        for idx_r, tr in enumerate(rows[:8]):
             cells = expand_row_cells(tr)
-            low = [c.lower() for c in cells]
-            has_at = any(re.search(r"at\s*[i̇iı]sm", c) for c in low)
-            has_jok = any("jokey" in c for c in low)
+            normed = [norm_tr(c) for c in cells]
+            has_at = any(re.search(r"at\s*ism", c) for c in normed)
+            has_jok = any("jokey" in c for c in normed)
             if has_at and has_jok:
                 header_idx = idx_r
-                header_cells = cells
+                header_norm = normed
                 break
 
         if header_idx < 0:
             continue
 
-        h_lower = [c.lower() for c in header_cells]
-        idx_name = next((i for i, c in enumerate(h_lower) if re.search(r"at\s*[i̇iı]sm", c)), -1)
-        idx_jockey = next((i for i, c in enumerate(h_lower) if "jokey" in c), -1)
+        idx_name = next((i for i, c in enumerate(header_norm) if re.search(r"at\s*ism", c)), -1)
+        idx_jockey = next((i for i, c in enumerate(header_norm) if "jokey" in c), -1)
 
         def col(pattern):
-            return next((i for i, c in enumerate(h_lower) if re.search(pattern, c)), -1)
+            return next((i for i, c in enumerate(header_norm) if re.search(pattern, c)), -1)
 
-        idx_num = col(r"^n$|^#$")
-        idx_weight = col(r"s[iı]klet")
-        idx_owner = col(r"sah[i̇iı]p")
-        idx_trainer = col(r"antren[oö]r")
+        idx_num = col(r"^n$|^#$|^no$")
+        idx_weight = col(r"siklet")
+        idx_owner = col(r"sahip")
+        idx_trainer = col(r"antrenor")
         idx_gate = col(r"^st\.?$")
         idx_hp = col(r"^hp$")
         idx_son6 = col(r"son\s*6")
         idx_kgs = col(r"^kgs$")
         idx_s20 = col(r"^s20$")
-        idx_best = col(r"en\s*[i̇iı]y[i̇iı]")
-        idx_gny = col(r"^gny$")
+        idx_best = col(r"en\s*iyi")
+        idx_gny = col(r"gny|ganyan")
         idx_agf = col(r"agf")
 
         context_text = ""
-        prev = tbl.find_previous(["h2", "h3", "h4", "div", "p"])
-        for _ in range(6):
-            if not prev:
+        prev = tbl.find_previous(["table", "h2", "h3", "h4", "h5", "div", "p"])
+        for _ in range(10):
+            if not prev or prev.name == "table":
                 break
             t = clean(prev.get_text(" "))
             if t:
                 context_text = f"{t} | {context_text}"
-            if re.search(r"\d+\.\s*Ko[sş]u", t, re.I):
+            if re.search(r"\d+\.\s*kosu", norm_tr(t)):
                 break
-            prev = prev.find_previous(["h2", "h3", "h4", "div", "p"])
+            prev = prev.find_previous(["table", "h2", "h3", "h4", "h5", "div", "p"])
 
-        r_num_m = re.search(r"(\d+)\.\s*Ko[sş]u", context_text, re.I)
+        norm_ctx = norm_tr(context_text)
+        r_num_m = re.search(r"(\d+)\.\s*kosu", norm_ctx)
         race_number = int(r_num_m.group(1)) if r_num_m else (len(races_payloads) + 1)
 
-        time_m = re.search(r"Saat\s*[:.]?\s*(\d{1,2}[:.]\d{2})", context_text, re.I)
+        time_m = re.search(r"saat\s*[:.]?\s*(\d{1,2}[:.]\d{2})", norm_ctx)
         start_time = time_m.group(1).replace(".", ":") if time_m else ""
 
-        dist_m = re.search(r"(\d{3,4})\s*(?:m\.?\s*)?(Çim|Kum|Sentetik)", context_text, re.I)
+        dist_m = re.search(r"(\d{3,4})\s*(?:m\.?\s*)?(cim|kum|sentetik)", norm_ctx)
         distance_m = int(dist_m.group(1)) if dist_m else None
         surface = ""
         if dist_m:
-            s_raw = dist_m.group(2).lower()
-            surface = "چمن" if "çim" in s_raw else ("خاکی" if "kum" in s_raw else "سنتتیک")
+            s_raw = dist_m.group(2)
+            surface = "چمن" if "cim" in s_raw else ("خاکی" if "kum" in s_raw else "سنتتیک")
 
         horses = []
         for tr in rows[header_idx + 1:]:
@@ -185,17 +188,17 @@ def parse_city_page(html: str, page_url: str, race_date: str):
             if len(cells) <= idx_name:
                 continue
             raw_name = cells[idx_name]
-            low_name = raw_name.lower()
-            if not raw_name or any(x in low_name for x in ["toplam", "koşmaz", "withdrawn", "at ismi"]):
+            low_name = norm_tr(raw_name)
+            if not raw_name or any(x in low_name for x in ["toplam", "kosmaz", "withdrawn", "at ismi"]):
                 continue
 
-            m_num_name = re.match(r"^(\d{1,2})\s*[.\-)]\s*(.+)$", raw_name)
+            m_num_name = re.match(r"^(\d{1,2})\s*[.\-)]\s*(?:\((\d{1,2})\)\s*[.\-)]?\s*)?(.+)$", raw_name)
             num_cell = cells[idx_num] if 0 <= idx_num < len(cells) else ""
             number = (re.search(r"\d{1,2}", num_cell).group(0) if re.search(r"\d{1,2}", num_cell) else None) or (
                 m_num_name.group(1) if m_num_name else str(len(horses) + 1)
             )
-            horse_name = m_num_name.group(2) if m_num_name else raw_name
-            horse_name = re.sub(r"\b(KG|DB|SK|GKR|YP|ÖG|K)\b", "", horse_name)
+            horse_name = m_num_name.group(3) if m_num_name else raw_name
+            horse_name = re.sub(r"\b(KG|DB|SK|GKR|YP|ÖG|TGK|DS|K)\b", "", horse_name)
             horse_name = clean(horse_name)
             if len(horse_name) < 2 or horse_name.isdigit():
                 continue
@@ -205,6 +208,9 @@ def parse_city_page(html: str, page_url: str, race_date: str):
 
             son6 = [10 if ch == "0" else int(ch) for ch in val(idx_son6) if ch.isdigit()]
             gate_val = parse_float(val(idx_gate))
+            if gate_val is None and m_num_name and m_num_name.group(2):
+                gate_val = float(m_num_name.group(2))
+
             hp_val = parse_float(val(idx_hp))
             kgs_val = parse_float(val(idx_kgs))
             s20_val = parse_float(val(idx_s20))
@@ -243,6 +249,7 @@ def parse_city_page(html: str, page_url: str, race_date: str):
                 "horses": horses,
             })
 
+    print(f"Parsed {track_name}: {len(races_payloads)} races")
     return races_payloads
 
 
@@ -253,7 +260,7 @@ def main():
 
     main_html = fetch_html(program_url)
     city_urls = extract_city_urls(main_html)
-    print(f"Found {len(city_urls)} city URLs: {city_urls[:5]}")
+    print(f"Found {len(city_urls)} city URLs")
 
     all_payloads = []
     seen_race_ids = set()
@@ -281,7 +288,7 @@ def main():
             headers={"Authorization": f"Bearer {INGEST_SECRET}"},
             timeout=20,
         )
-        print(payload["race_id"], res.status_code, res.text[:120])
+        print(payload["race_id"], res.status_code, res.text[:100])
 
 
 if __name__ == "__main__":
