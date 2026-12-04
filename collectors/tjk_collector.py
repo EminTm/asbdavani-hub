@@ -25,7 +25,7 @@ TR_MAP = str.maketrans("İıŞşĞğÜüÖöÇç", "IiSsGgUuOoCc")
 
 
 def fetch_html(url: str) -> str:
-    if HAS_CURL_CFFI:
+    if HAS_CFFI := HAS_CURL_CFFI:
         r = c_requests.get(url, impersonate="chrome", headers=HEADERS, timeout=25)
         print(f"[curl_cffi] GET {url} -> {r.status_code} ({len(r.text)} chars)")
         r.raise_for_status()
@@ -76,14 +76,20 @@ def expand_row_cells(tr):
 
 def extract_city_urls(html: str):
     matches = re.findall(
-        r'["\']([^"\']*GunlukYarisProgrami[^"\']*SehirId=\d+[^"\']*)["\']',
+        r'["\']([^"\']*(?:GunlukYarisProgrami|Sehir)[^"\']*SehirId=\d+[^"\']*)["\']',
         html,
         flags=re.IGNORECASE,
     )
+    soup = BeautifulSoup(html, "html.parser")
+    for a in soup.select("a[href]"):
+        href = a.get("href", "")
+        if "sehirid=" in href.lower():
+            matches.append(href)
+
     seen_ids = set()
     urls = []
     for raw in matches:
-        raw = raw.replace("&amp;", "&")
+        raw = raw.replace("&amp;", "&").strip()
         sid_m = re.search(r"SehirId=(\d+)", raw, re.I)
         if not sid_m:
             continue
@@ -98,8 +104,11 @@ def extract_city_urls(html: str):
 def parse_city_page(html: str, page_url: str, race_date: str):
     soup = BeautifulSoup(html, "html.parser")
     track_m = re.search(r"SehirAdi=([^&]+)", page_url, re.I)
-    track_name = requests.utils.unquote(track_m.group(1)) if track_m else "TJK"
-    track_name = track_name.replace("+", " ").strip()
+    track_name = requests.utils.unquote(track_m.group(1)) if track_m else ""
+    if not track_name:
+        active_tab = soup.select_one("li.active a, .races-tabs .active, h2, h3")
+        track_name = clean(active_tab.get_text(" ")) if active_tab else "TJK"
+    track_name = track_name.replace("+", " ").strip()[:35] or "TJK"
 
     races_payloads = []
     tables = soup.find_all("table")
@@ -240,12 +249,11 @@ def parse_city_page(html: str, page_url: str, race_date: str):
 def main():
     tr_now = datetime.now(timezone(timedelta(hours=3)))
     race_date = tr_now.strftime("%Y-%m-%d")
-    tjk_date = tr_now.strftime("%d/%m/%Y")
-    program_url = f"{BASE_TJK}/TR/YarisSever/Info/Page/GunlukYarisProgrami?QueryParameter_Tarih={tjk_date}"
+    program_url = f"{BASE_TJK}/TR/YarisSever/Info/Page/GunlukYarisProgrami"
 
     main_html = fetch_html(program_url)
     city_urls = extract_city_urls(main_html)
-    print(f"Found {len(city_urls)} city URLs: {city_urls[:3]}")
+    print(f"Found {len(city_urls)} city URLs: {city_urls[:5]}")
 
     all_payloads = []
     seen_race_ids = set()
