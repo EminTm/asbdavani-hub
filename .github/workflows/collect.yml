@@ -31,6 +31,6 @@ jobs:
           HUB_URL: ${{ secrets.HUB_URL }}
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
         run: python collectors/asbdavani_collector.py
-        
-        - name: Debug TJK and Unibet
+
+      - name: Debug TJK and Unibet
         run: python collectors/debug_probe.py
