@@ -1,6 +1,8 @@
 name: Collect Daily Races & Odds
 
 on:
+  schedule:
+    - cron: "*/30 * * * *"
   workflow_dispatch:
 
 jobs:
@@ -16,7 +18,16 @@ jobs:
       - name: Install dependencies
         run: pip install -r collectors/requirements.txt
 
-      - name: Test Site Connections
+      - name: Run TJK collector
+        continue-on-error: true
         env:
           HUB_URL: ${{ secrets.HUB_URL }}
-        run: python collectors/test_connections.py
+          INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
+        run: python collectors/tjk_collector.py
+
+      - name: Run Asbdavani collector
+        continue-on-error: true
+        env:
+          HUB_URL: ${{ secrets.HUB_URL }}
+          INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
+        run: python collectors/asbdavani_collector.py
