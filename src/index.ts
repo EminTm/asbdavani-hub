@@ -1,6 +1,6 @@
 export interface Env {
   DB: D1Database;
-  INGEST_SECRET: string; // با دستور wrangler secret put INGEST_SECRET تنظیم می‌شود
+  INGEST_SECRET: string;
 }
 
 interface IngestHorse {
@@ -22,15 +22,15 @@ interface IngestHorse {
 }
 
 interface IngestPayload {
-  race_id: string;       // مثال: "2026-12-03_istanbul_r3"
-  race_date: string;     // "2026-12-03"
-  track: string;         // "Istanbul" یا "Gonbad"
+  race_id: string;
+  race_date: string;
+  track: string;
   race_number: number;
   title: string;
   distance_m?: number | null;
   surface?: string;
   start_time?: string;
-  source: string;        // مثلا "tjk", "unibet", "asbdavani"
+  source: string;
   horses: IngestHorse[];
 }
 
@@ -41,12 +41,23 @@ const CORS_HEADERS = {
 };
 
 function normalizeHorseName(name: string): string {
-  return name
-    .replace(/\([^)]*\)/g, "") // حذف پسوند کشور مثل (IRE)
-    .replace(/[\u200c\s]+/g, " ")
+  return (name || "")
+    .replace(/\([^)]*\)/g, "")
+    .replace(/İ/g, "i")
+    .replace(/I/g, "i")
+    .replace(/ı/g, "i")
+    .replace(/[Şş]/g, "s")
+    .replace(/[Ğğ]/g, "g")
+    .replace(/[Üü]/g, "u")
+    .replace(/[Öö]/g, "o")
+    .replace(/[Çç]/g, "c")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
     .replace(/[آأإ]/g, "ا")
     .replace(/ي/g, "ی")
     .replace(/ك/g, "ک")
+    .replace(/ة/g, "ه")
+    .replace(/[\u200c\s]+/g, " ")
     .trim()
     .toLowerCase();
 }
@@ -61,7 +72,6 @@ export default {
     const path = url.pathname;
 
     try {
-      // ۱. دریافت لیست مسابقات یک روز خاص
       if (request.method === "GET" && path === "/api/races") {
         const date = url.searchParams.get("date") || new Date().toISOString().slice(0, 10);
         const { results } = await env.DB.prepare(
@@ -72,7 +82,6 @@ export default {
         return Response.json({ date, races: results }, { headers: CORS_HEADERS });
       }
 
-      // ۲. دریافت جزئیات کامل یک کورس + درصدهای نرمال‌شده آنلاین هر سایت
       if (request.method === "GET" && path.startsWith("/api/races/")) {
         const raceId = decodeURIComponent(path.replace("/api/races/", ""));
         const race = await env.DB.prepare(`SELECT * FROM races WHERE id = ?`).bind(raceId).first();
@@ -89,7 +98,6 @@ export default {
            FROM odds_snapshots WHERE race_id = ? ORDER BY captured_at ASC`
         ).bind(raceId).all();
 
-        // گروه‌بندی ضرایب به تفکیک منبع (برای پیدا کردن اولین و آخرین ضریب هر اسب)
         const sourceMap: Record<string, Record<string, {
           openingOdds: number | null;
           liveOdds: number | null;
@@ -107,12 +115,18 @@ export default {
               livePct: snap.raw_pct ?? null,
             };
           } else {
-            if (snap.raw_odds != null) sourceMap[src][hName].liveOdds = snap.raw_odds;
-            if (snap.raw_pct != null) sourceMap[src][hName].livePct = snap.raw_pct;
+            if (snap.raw_odds != null) {
+              if (sourceMap[src][hName].openingOdds == null) {
+                sourceMap[src][hName].openingOdds = snap.raw_odds;
+              }
+              sourceMap[src][hName].liveOdds = snap.raw_odds;
+            }
+            if (snap.raw_pct != null) {
+              sourceMap[src][hName].livePct = snap.raw_pct;
+            }
           }
         }
 
-        // حذف حاشیه سود (De-vig) برای هر سایت به صورت جداگانه
         const deviggedBySource: Record<string, Record<string, number>> = {};
         for (const [src, horseObj] of Object.entries(sourceMap)) {
           const rawProbs: Record<string, number> = {};
@@ -136,7 +150,6 @@ export default {
           }
         }
 
-        // ترکیب نهایی برای ارسال به اپ اندروید
         const enrichedHorses = (horses as any[]).map((h) => {
           const norm = h.normalized_name;
           const siteBreakdown: Record<string, {
@@ -174,7 +187,6 @@ export default {
         return Response.json({ race, horses: enrichedHorses }, { headers: CORS_HEADERS });
       }
 
-      // ۳. ورودی دیتا از گیت‌هاب اکشن یا WebView خود اپ
       if (request.method === "POST" && path === "/api/ingest") {
         const auth = request.headers.get("Authorization") || "";
         if (!env.INGEST_SECRET || auth !== `Bearer ${env.INGEST_SECRET}`) {
@@ -208,6 +220,7 @@ export default {
         const statements: D1PreparedStatement[] = [];
         for (const h of payload.horses) {
           const norm = normalizeHorseName(h.name);
+          if (!norm) continue;
           const horseId = `${payload.race_id}_${norm}`;
 
           statements.push(
@@ -215,6 +228,7 @@ export default {
               `INSERT INTO horses (id, race_id, number, gate, name, normalized_name, weight_kg, rating, form_string, recent_digits, days_since_last, best_time_sec, s20_score, jockey, trainer, owner)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
+                 number = COALESCE(NULLIF(excluded.number, ''), horses.number),
                  gate = COALESCE(excluded.gate, horses.gate),
                  weight_kg = COALESCE(excluded.weight_kg, horses.weight_kg),
                  rating = COALESCE(excluded.rating, horses.rating),
@@ -256,8 +270,8 @@ export default {
           }
         }
 
-        if (statements.length > 0) {
-          await env.DB.batch(statements);
+        for (let i = 0; i < statements.length; i += 40) {
+          await env.DB.batch(statements.slice(i, i + 40));
         }
 
         return Response.json({ ok: true, horses_processed: payload.horses.length }, { headers: CORS_HEADERS });
@@ -267,5 +281,10 @@ export default {
     } catch (err: any) {
       return Response.json({ error: err?.message || "Internal error" }, { status: 500, headers: CORS_HEADERS });
     }
+  },
+
+  async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
+    const cutoff = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+    await env.DB.prepare(`DELETE FROM odds_snapshots WHERE captured_at < ?`).bind(cutoff).run();
   },
 };
