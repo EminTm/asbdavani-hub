@@ -51,8 +51,7 @@ function normalizeHorseName(name: string): string {
     .replace(/[Üü]/g, "u")
     .replace(/[Öö]/g, "o")
     .replace(/[Çç]/g, "c")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[À-ž]/g, (ch) => ch.normalize("NFKD").replace(/[\u0300-\u036f]/g, ""))
     .replace(/[آأإ]/g, "ا")
     .replace(/ي/g, "ی")
     .replace(/ك/g, "ک")
@@ -283,7 +282,7 @@ export default {
     }
   },
 
-  async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
+  async scheduled(_controller: any, env: Env, _ctx: any): Promise<void> {
     const cutoff = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
     await env.DB.prepare(`DELETE FROM odds_snapshots WHERE captured_at < ?`).bind(cutoff).run();
   },
