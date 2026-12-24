@@ -1,7 +1,6 @@
 import os
 import re
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
 
@@ -36,6 +35,50 @@ def to_ascii(s: str) -> str:
     return (s or "").translate(DIGIT_TRANS)
 
 
+def jalali_to_gregorian(jy: int, jm: int, jd: int) -> str:
+    jy += 1595
+    days = -355668 + (365 * jy) + ((jy // 33) * 8) + (((jy % 33) + 3) // 4) + jd
+    if jm < 7:
+        days += (jm - 1) * 31
+    else:
+        days += ((jm - 7) * 30) + 186
+    gy = 400 * (days // 146097)
+    days %= 146097
+    if days > 36524:
+        days -= 1
+        gy += 100 * (days // 36524)
+        days %= 36524
+        if days >= 365:
+            days += 1
+    gy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        gy += (days - 1) // 365
+        days = (days - 1) % 365
+    gd = days + 1
+    sal_a = [0, 31, 29 if ((gy % 4 == 0 and gy % 100 != 0) or (gy % 400 == 0)) else 28,
+             31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    gm = 0
+    while gm < 13 and gd > sal_a[gm]:
+        gd -= sal_a[gm]
+        gm += 1
+    return f"{gy:04d}-{gm:02d}-{gd:02d}"
+
+
+def extract_race_date(lines, default_date: str) -> str:
+    head = "\n".join(lines[:40])
+    gm = re.search(r"\b(202[4-9])-(\d{1,2})-(\d{1,2})\b", head)
+    if gm:
+        return f"{int(gm.group(1)):04d}-{int(gm.group(2)):02d}-{int(gm.group(3)):02d}"
+    jm = re.search(r"\b(140[3-9])[/\-](\d{1,2})[/\-](\d{1,2})\b", head)
+    if jm:
+        try:
+            return jalali_to_gregorian(int(jm.group(1)), int(jm.group(2)), int(jm.group(3)))
+        except Exception:
+            pass
+    return default_date
+
+
 def parse_time_sec(text: str):
     m = re.search(r"\b(\d):(\d{2})\.(\d{2,3})\b", text or "")
     if not m:
@@ -55,6 +98,22 @@ def extract_clean_form(text: str):
     if w > n and w >= 10:
         w %= 10
     return f"{w}-{p}-{s}/{n}"
+
+
+def is_noise_tail_line(ln: str) -> bool:
+    if len(ln) < 2 or ln.isdigit():
+        return True
+    if ln in ("/", "-", "ن", "م", "kg", "Kg", "KG"):
+        return True
+    if "روز قبل" in ln:
+        return True
+    if re.match(r"^\d:\d{2}\.\d{2,3}$", ln):
+        return True
+    if re.match(r"^\d+(?:-\d+)+(?:/\d+)?$", ln):
+        return True
+    if re.match(r"^\d+(?:\.\d+)?$", ln):
+        return True
+    return False
 
 
 def parse_vertical_blocks(lines):
@@ -121,11 +180,8 @@ def parse_vertical_blocks(lines):
         if not form_str:
             form_str = extract_clean_form(" ".join(block))
 
-        p_start = form_end + 1 if form_end >= 0 else max(6, days_idx + 1)
-        tail = [
-            ln for ln in block[p_start:]
-            if len(ln) >= 2 and not re.match(r"^\d:\d{2}\.\d{2,3}$", ln) and not ln.isdigit()
-        ]
+        p_start = form_end + 1 if form_end >= 0 else max(5, days_idx + 1)
+        tail = [ln for ln in block[p_start:] if not is_noise_tail_line(ln)]
         best_time = next((t for t in (parse_time_sec(x) for x in block) if t is not None), None)
 
         horses.append({
@@ -145,7 +201,7 @@ def parse_vertical_blocks(lines):
     return horses
 
 
-def parse_round_page(html: str, card_id: str, round_num: int, race_date: str):
+def parse_round_page(html: str, card_id: str, round_num: int, default_date: str):
     soup = BeautifulSoup(html, "html.parser")
     text = to_ascii(soup.get_text("\n"))
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
@@ -168,6 +224,7 @@ def parse_round_page(html: str, card_id: str, round_num: int, race_date: str):
     if len(horses) < 2:
         return None
 
+    race_date = extract_race_date(lines, default_date)
     week_title = next((l for l in lines if "هفته" in l and len(l) < 65), "مسابقات اسبدوانی ایران")
     title = f"{week_title} — دور {round_num}"
     return {
@@ -186,7 +243,7 @@ def parse_round_page(html: str, card_id: str, round_num: int, race_date: str):
 
 def main():
     ir_now = datetime.now(timezone(timedelta(hours=3, minutes=30)))
-    race_date = ir_now.strftime("%Y-%m-%d")
+    default_date = ir_now.strftime("%Y-%m-%d")
 
     home_html = fetch_html(f"{BASE_URL}/racecards")
     card_ids = list(dict.fromkeys(re.findall(r"/racecards/([a-zA-Z0-9]{10,})", home_html)))
@@ -194,19 +251,18 @@ def main():
 
     all_payloads = []
     for cid in card_ids[:3]:
-        first_names = None
+        seen_round_names = set()
         for r_num in range(1, 10):
             url = f"{BASE_URL}/racecards/{cid}?round={r_num}"
             try:
                 html = fetch_html(url)
-                p = parse_round_page(html, cid, r_num, race_date)
+                p = parse_round_page(html, cid, r_num, default_date)
                 if not p:
                     break
-                names = [h["name"] for h in p["horses"]]
-                if r_num == 1:
-                    first_names = names
-                elif names == first_names:
+                names_sig = tuple(h["name"] for h in p["horses"])
+                if names_sig in seen_round_names:
                     break
+                seen_round_names.add(names_sig)
                 all_payloads.append(p)
             except Exception as e:
                 print(f"Stop {url}: {e}")
