@@ -60,6 +60,17 @@ def parse_float(s: str):
         return None
 
 
+def parse_agf(s: str):
+    m = re.search(r"%\s*(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*%", s or "")
+    if m:
+        raw = m.group(1) or m.group(2)
+        try:
+            return float(raw.replace(",", "."))
+        except ValueError:
+            pass
+    return parse_float(s)
+
+
 def parse_time_sec(s: str):
     m = re.search(r"\b(\d)[.:](\d{2})[.:](\d{2})\b", s or "")
     if not m:
@@ -105,14 +116,47 @@ def extract_city_urls(html: str):
     return urls
 
 
+def extract_track_name(soup: BeautifulSoup, page_url: str) -> str:
+    track_m = re.search(r"SehirAdi=([^&]+)", page_url, re.I)
+    if track_m:
+        name = requests.utils.unquote(track_m.group(1)).replace("+", " ").strip()
+        if name:
+            return name[:35]
+
+    bad_words = ("yaris programi", "gunluk", "tjk", "anasayfa", "iddaa", "bulten", "sonuclar")
+    for sel in [".races-tabs .active", "ul.nav-tabs li.active a", "li.active a[href*='Sehir']", "[data-sehir-adi]", "h2", "h3"]:
+        for el in soup.select(sel):
+            cand = clean(el.get("data-sehir-adi") or el.get_text(" "))
+            cand_norm = norm_tr(cand)
+            if 3 <= len(cand) <= 35 and not any(b in cand_norm for b in bad_words) and not re.search(r"\d+\.\s*kosu", cand_norm):
+                return cand[:35]
+    return "TJK"
+
+
+def extract_race_context(tbl) -> str:
+    chunks = []
+    seen = set()
+    curr = tbl
+    for _ in range(15):
+        prev = curr.find_previous(["table", "h2", "h3", "h4", "h5", "p", "div"])
+        if not prev or prev.name == "table":
+            break
+        if tbl in prev.descendants:
+            curr = prev
+            continue
+        t = clean(prev.get_text(" "))
+        if t and t not in seen and len(t) < 350:
+            seen.add(t)
+            chunks.append(t)
+            if re.search(r"\d+\.\s*kosu", norm_tr(t)):
+                break
+        curr = prev
+    return " | ".join(reversed(chunks))
+
+
 def parse_city_page(html: str, page_url: str, race_date: str):
     soup = BeautifulSoup(html, "html.parser")
-    track_m = re.search(r"SehirAdi=([^&]+)", page_url, re.I)
-    track_name = requests.utils.unquote(track_m.group(1)) if track_m else ""
-    if not track_name:
-        active_tab = soup.select_one("li.active a, .races-tabs .active, h2, h3")
-        track_name = clean(active_tab.get_text(" ")) if active_tab else "TJK"
-    track_name = track_name.replace("+", " ").strip()[:35] or "TJK"
+    track_name = extract_track_name(soup, page_url)
 
     races_payloads = []
     tables = soup.find_all("table")
@@ -156,19 +200,7 @@ def parse_city_page(html: str, page_url: str, race_date: str):
         idx_gny = col(r"gny|ganyan")
         idx_agf = col(r"agf")
 
-        context_text = ""
-        prev = tbl.find_previous(["table", "h2", "h3", "h4", "h5", "div", "p"])
-        for _ in range(10):
-            if not prev or prev.name == "table":
-                break
-            t = clean(prev.get_text(" "))
-            if t:
-                context_text = f"{t} | {context_text}"
-            if re.search(r"\d+\.\s*kosu", norm_tr(t)):
-                break
-            prev = prev.find_previous(["table", "h2", "h3", "h4", "h5", "div", "p"])
-
-        norm_ctx = norm_tr(context_text)
+        norm_ctx = norm_tr(extract_race_context(tbl))
         r_num_m = re.search(r"(\d+)\.\s*kosu", norm_ctx)
         race_number = int(r_num_m.group(1)) if r_num_m else (len(races_payloads) + 1)
 
@@ -215,7 +247,7 @@ def parse_city_page(html: str, page_url: str, race_date: str):
             kgs_val = parse_float(val(idx_kgs))
             s20_val = parse_float(val(idx_s20))
             gny_val = parse_float(val(idx_gny))
-            agf_val = parse_float(val(idx_agf))
+            agf_val = parse_agf(val(idx_agf))
 
             horses.append({
                 "number": str(number),
