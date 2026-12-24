@@ -97,6 +97,11 @@ export default {
            FROM odds_snapshots WHERE race_id = ? ORDER BY captured_at ASC`
         ).bind(raceId).all();
 
+        const latestTjkMs = (snapshots as any[])
+          .filter((s) => s.source === "tjk")
+          .reduce((mx, s) => Math.max(mx, Date.parse(s.captured_at) || 0), 0);
+        const tjkOpeningCutoffMs = latestTjkMs > 0 ? latestTjkMs - 3 * 60 * 60 * 1000 : 0;
+
         const sourceMap: Record<string, Record<string, {
           openingOdds: number | null;
           liveOdds: number | null;
@@ -106,16 +111,19 @@ export default {
         for (const snap of snapshots as any[]) {
           const src = snap.source;
           const hName = snap.normalized_name;
+          const snapMs = Date.parse(snap.captured_at) || 0;
+          const allowOpening = src !== "tjk" || (snapMs >= tjkOpeningCutoffMs && (snap.raw_odds ?? 99) <= 20.0);
+
           if (!sourceMap[src]) sourceMap[src] = {};
           if (!sourceMap[src][hName]) {
             sourceMap[src][hName] = {
-              openingOdds: snap.raw_odds ?? null,
+              openingOdds: allowOpening ? (snap.raw_odds ?? null) : null,
               liveOdds: snap.raw_odds ?? null,
               livePct: snap.raw_pct ?? null,
             };
           } else {
             if (snap.raw_odds != null) {
-              if (sourceMap[src][hName].openingOdds == null) {
+              if (sourceMap[src][hName].openingOdds == null && allowOpening) {
                 sourceMap[src][hName].openingOdds = snap.raw_odds;
               }
               sourceMap[src][hName].liveOdds = snap.raw_odds;
@@ -131,11 +139,14 @@ export default {
           const rawProbs: Record<string, number> = {};
           let sum = 0;
           for (const [hName, data] of Object.entries(horseObj)) {
-            const p = data.livePct != null && data.livePct > 0
-              ? data.livePct
-              : data.liveOdds != null && data.liveOdds > 1.0
-              ? 100.0 / data.liveOdds
-              : 0;
+            const oddsProb = data.liveOdds != null && data.liveOdds > 1.0 ? 100.0 / data.liveOdds : 0;
+            const pctProb = data.livePct != null && data.livePct > 0 ? data.livePct : 0;
+            const p = src === "tjk" && oddsProb > 0 && pctProb > 0
+              ? (oddsProb * 0.6 + pctProb * 0.4)
+              : pctProb > 0
+              ? pctProb
+              : oddsProb;
+
             if (p > 0) {
               rawProbs[hName] = p;
               sum += p;
