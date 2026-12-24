@@ -23,6 +23,14 @@ HEADERS = {
 
 TR_MAP = str.maketrans("İıŞşĞğÜüÖöÇç", "IiSsGgUuOoCc")
 
+TOOLTIP_RE = re.compile(
+    r"(?:kapal[ıi]\s*g[öo]zl[üu]k|dilinin\s*ba[ğg]lanaca[ğg][ıi]n[ıi]|kulakl[ıi]k\s*tak[ıi]laca[ğg][ıi]n[ıi]|"
+    r"ring\s*mahalinden|starta\s*kadar|tak[ıi]laca[ğg][ıi]n[ıi]\s*ifade|ba[ğg]lanaca[ğg][ıi]n[ıi]\s*ifade|"
+    r"ifade\s*eder).*$",
+    re.IGNORECASE,
+)
+EQUIP_RE = re.compile(r"\b(?:KG|DB|SKG|SK|GKR|YP|ÖG|TGK|DS|BB|K)\b")
+
 
 def fetch_html(url: str) -> str:
     if HAS_CURL_CFFI:
@@ -50,6 +58,12 @@ def clean(s: str) -> str:
     return re.sub(r"\s+", " ", (s or "")).strip()
 
 
+def clean_tjk_horse_name(raw: str) -> str:
+    s = TOOLTIP_RE.sub("", raw or "")
+    s = EQUIP_RE.sub("", s)
+    return clean(s).strip(" .-")
+
+
 def parse_float(s: str):
     m = re.search(r"(\d+(?:[.,]\d+)?)", s or "")
     if not m:
@@ -61,13 +75,18 @@ def parse_float(s: str):
 
 
 def parse_agf(s: str):
-    m = re.search(r"%\s*(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*%", s or "")
-    if m:
-        raw = m.group(1) or m.group(2)
+    matches = re.findall(r"%\s*(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*%", s or "")
+    vals = []
+    for g1, g2 in matches:
+        raw = g1 or g2
         try:
-            return float(raw.replace(",", "."))
+            v = float(raw.replace(",", "."))
+            if 0.0 < v <= 100.0:
+                vals.append(v)
         except ValueError:
             pass
+    if vals:
+        return round(sum(vals) / len(vals), 2)
     return parse_float(s)
 
 
@@ -229,9 +248,7 @@ def parse_city_page(html: str, page_url: str, race_date: str):
             number = (re.search(r"\d{1,2}", num_cell).group(0) if re.search(r"\d{1,2}", num_cell) else None) or (
                 m_num_name.group(1) if m_num_name else str(len(horses) + 1)
             )
-            horse_name = m_num_name.group(3) if m_num_name else raw_name
-            horse_name = re.sub(r"\b(KG|DB|SK|GKR|YP|ÖG|TGK|DS|K)\b", "", horse_name)
-            horse_name = clean(horse_name)
+            horse_name = clean_tjk_horse_name(m_num_name.group(3) if m_num_name else raw_name)
             if len(horse_name) < 2 or horse_name.isdigit():
                 continue
 
