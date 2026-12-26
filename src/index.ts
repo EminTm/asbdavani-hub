@@ -34,6 +34,39 @@ interface IngestPayload {
   horses: IngestHorse[];
 }
 
+// منابعی که «کارت کامل کورس» می‌فرستند؛ اسبی که در ارسال بعدی این منابع نباشد، خط‌خورده حساب می‌شود
+const CARD_SOURCES = new Set(["tjk", "asbdavani"]);
+const SNAPSHOT_RETENTION_DAYS = 90;
+
+function todayInTehran(): string {
+  // تاریخ امروز به وقت ایران (UTC+03:30) به‌جای UTC
+  return new Date(Date.now() + 210 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function safeJsonArray(raw: unknown): number[] {
+  try {
+    const v = JSON.parse(String(raw ?? "[]"));
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+function validatePayload(p: any): string | null {
+  if (!p || typeof p !== "object") return "payload must be an object";
+  if (typeof p.race_id !== "string" || !p.race_id.trim()) return "race_id is required";
+  if (typeof p.race_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(p.race_date)) return "race_date must be YYYY-MM-DD";
+  if (typeof p.track !== "string") return "track is required";
+  if (!Number.isInteger(p.race_number)) return "race_number must be an integer";
+  if (typeof p.source !== "string" || !p.source.trim()) return "source is required";
+  if (!Array.isArray(p.horses)) return "horses must be an array";
+  if (p.horses.length > 40) return "too many horses";
+  for (const h of p.horses) {
+    if (!h || typeof h.name !== "string" || typeof h.number !== "string") return "each horse needs name and number (string)";
+  }
+  return null;
+}
+
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -72,7 +105,7 @@ export default {
 
     try {
       if (request.method === "GET" && path === "/api/races") {
-        const date = url.searchParams.get("date") || new Date().toISOString().slice(0, 10);
+        const date = url.searchParams.get("date") || todayInTehran();
         const { results } = await env.DB.prepare(
           `SELECT id, race_date, track, race_number, title, distance_m, surface, start_time, updated_at
            FROM races WHERE race_date = ? ORDER BY track, race_number`
@@ -89,7 +122,7 @@ export default {
         }
 
         const { results: horses } = await env.DB.prepare(
-          `SELECT * FROM horses WHERE race_id = ? ORDER BY CAST(number AS INTEGER), number`
+          `SELECT * FROM horses WHERE race_id = ? AND COALESCE(scratched, 0) = 0 ORDER BY CAST(number AS INTEGER), number`
         ).bind(raceId).all();
 
         const { results: snapshots } = await env.DB.prepare(
@@ -188,7 +221,7 @@ export default {
 
           return {
             ...h,
-            recent_digits: JSON.parse(h.recent_digits || "[]"),
+            recent_digits: safeJsonArray(h.recent_digits),
             market_consensus_pct: consensusPct,
             sites: siteBreakdown,
           };
@@ -203,8 +236,18 @@ export default {
           return Response.json({ error: "Unauthorized" }, { status: 401, headers: CORS_HEADERS });
         }
 
-        const payload = (await request.json()) as IngestPayload;
+        let payload: IngestPayload;
+        try {
+          payload = (await request.json()) as IngestPayload;
+        } catch {
+          return Response.json({ error: "Invalid JSON" }, { status: 400, headers: CORS_HEADERS });
+        }
+        const invalid = validatePayload(payload);
+        if (invalid) {
+          return Response.json({ error: invalid }, { status: 400, headers: CORS_HEADERS });
+        }
         const now = new Date().toISOString();
+        const isCardSource = CARD_SOURCES.has(payload.source);
 
         await env.DB.prepare(
           `INSERT INTO races (id, race_date, track, race_number, title, distance_m, surface, start_time, updated_at)
@@ -235,9 +278,12 @@ export default {
 
           statements.push(
             env.DB.prepare(
-              `INSERT INTO horses (id, race_id, number, gate, name, normalized_name, weight_kg, rating, form_string, recent_digits, days_since_last, best_time_sec, s20_score, jockey, trainer, owner)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              `INSERT INTO horses (id, race_id, number, gate, name, normalized_name, weight_kg, rating, form_string, recent_digits, days_since_last, best_time_sec, s20_score, jockey, trainer, owner, card_source, scratched, last_seen_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
                ON CONFLICT(id) DO UPDATE SET
+                 card_source = CASE WHEN excluded.card_source != '' THEN excluded.card_source ELSE horses.card_source END,
+                 scratched = CASE WHEN excluded.card_source != '' THEN 0 ELSE horses.scratched END,
+                 last_seen_at = CASE WHEN excluded.card_source != '' THEN excluded.last_seen_at ELSE horses.last_seen_at END,
                  number = COALESCE(NULLIF(excluded.number, ''), horses.number),
                  gate = COALESCE(excluded.gate, horses.gate),
                  weight_kg = COALESCE(excluded.weight_kg, horses.weight_kg),
@@ -266,7 +312,9 @@ export default {
               h.s20_score ?? null,
               h.jockey ?? "",
               h.trainer ?? "",
-              h.owner ?? ""
+              h.owner ?? "",
+              isCardSource ? payload.source : "",
+              isCardSource ? now : ""
             )
           );
 
@@ -278,6 +326,16 @@ export default {
               ).bind(payload.race_id, norm, payload.source, h.odds ?? null, h.pct ?? null, now)
             );
           }
+        }
+
+        // اسب‌هایی که قبلاً از همین منبع کارت آمده بودند ولی در این ارسال نیستند = خط‌خورده
+        if (isCardSource && payload.horses.length >= 2) {
+          statements.push(
+            env.DB.prepare(
+              `UPDATE horses SET scratched = 1
+               WHERE race_id = ? AND card_source = ? AND last_seen_at != ?`
+            ).bind(payload.race_id, payload.source, now)
+          );
         }
 
         for (let i = 0; i < statements.length; i += 40) {
@@ -294,7 +352,8 @@ export default {
   },
 
   async scheduled(_controller: any, env: Env, _ctx: any): Promise<void> {
-    const cutoff = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+    // دیتای قدیمی برای آموزش مدل لازم است؛ فقط snapshotهای خیلی قدیمی پاک می‌شوند
+    const cutoff = new Date(Date.now() - SNAPSHOT_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
     await env.DB.prepare(`DELETE FROM odds_snapshots WHERE captured_at < ?`).bind(cutoff).run();
   },
 };
