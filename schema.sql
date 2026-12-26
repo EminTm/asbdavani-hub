@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS horses (
     jockey TEXT DEFAULT '',
     trainer TEXT DEFAULT '',
     owner TEXT DEFAULT '',
+    card_source TEXT DEFAULT '',
+    scratched INTEGER DEFAULT 0,
+    last_seen_at TEXT DEFAULT '',
     FOREIGN KEY (race_id) REFERENCES races(id) ON DELETE CASCADE
 );
 
@@ -43,3 +46,4 @@ CREATE TABLE IF NOT EXISTS odds_snapshots (
 CREATE INDEX IF NOT EXISTS idx_races_date ON races(race_date);
 CREATE INDEX IF NOT EXISTS idx_horses_race ON horses(race_id);
 CREATE INDEX IF NOT EXISTS idx_odds_race_source ON odds_snapshots(race_id, source, captured_at);
+CREATE INDEX IF NOT EXISTS idx_odds_captured ON odds_snapshots(captured_at);

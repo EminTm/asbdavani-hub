@@ -7,6 +7,6 @@ binding = "DB"
 database_name = "asbdavani_hub_db"
 database_id = "62de654d-43b6-431c-b103-e75982d47da5"
 
-# اجرای خودکار هر ۱۰ دقیقه (برای فاز ۲)
+# پاکسازی روزانه (ساعت ۰۳:۰۰ UTC) — هر ۱۰ دقیقه لازم نیست
 [triggers]
-crons = ["*/10 * * * *"]
+crons = ["0 3 * * *"]
