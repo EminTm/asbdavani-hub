@@ -175,7 +175,7 @@ export default {
             const oddsProb = data.liveOdds != null && data.liveOdds > 1.0 ? 100.0 / data.liveOdds : 0;
             const pctProb = data.livePct != null && data.livePct > 0 ? data.livePct : 0;
             const p = src === "tjk" && oddsProb > 0 && pctProb > 0
-              ? (oddsProb * 0.6 + pctProb * 0.4)
+              ? (oddsProb * 0.8 + pctProb * 0.2) // گانیان بازار برد اصلی است؛ AGF فقط کمکی
               : pctProb > 0
               ? pctProb
               : oddsProb;
