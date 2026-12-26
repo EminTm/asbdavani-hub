@@ -314,10 +314,13 @@ def main():
     all_payloads = []
     seen_race_ids = set()
 
-    for p in parse_city_page(main_html, program_url, race_date):
-        if p["race_id"] not in seen_race_ids:
-            seen_race_ids.add(p["race_id"])
-            all_payloads.append(p)
+    # صفحه اصلی SehirAdi ندارد و نام پیست را اشتباه (TJK) می‌گیرد؛
+    # فقط وقتی parse شود که هیچ لینک شهری پیدا نشده باشد تا کورس تکراری ساخته نشود.
+    if not city_urls:
+        for p in parse_city_page(main_html, program_url, race_date):
+            if p["race_id"] not in seen_race_ids:
+                seen_race_ids.add(p["race_id"])
+                all_payloads.append(p)
 
     for cu in city_urls:
         try:
@@ -330,14 +333,23 @@ def main():
             print(f"Skip city {cu}: {e}")
 
     print(f"Collected {len(all_payloads)} TJK races for {race_date}")
+    failed = 0
     for payload in all_payloads:
-        res = requests.post(
-            f"{HUB_URL}/api/ingest",
-            json=payload,
-            headers={"Authorization": f"Bearer {INGEST_SECRET}"},
-            timeout=20,
-        )
-        print(payload["race_id"], res.status_code, res.text[:100])
+        try:
+            res = requests.post(
+                f"{HUB_URL}/api/ingest",
+                json=payload,
+                headers={"Authorization": f"Bearer {INGEST_SECRET}"},
+                timeout=20,
+            )
+            print(payload["race_id"], res.status_code, res.text[:100])
+            if res.status_code >= 400:
+                failed += 1
+        except requests.RequestException as e:
+            failed += 1
+            print(f"Ingest failed {payload['race_id']}: {e}")
+    if failed:
+        raise SystemExit(f"{failed} TJK races failed to ingest")
 
 
 if __name__ == "__main__":

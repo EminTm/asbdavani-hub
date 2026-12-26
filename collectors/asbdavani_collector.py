@@ -269,14 +269,23 @@ def main():
                 break
 
     print(f"Collected {len(all_payloads)} Asbdavani races")
+    failed = 0
     for payload in all_payloads:
-        res = requests.post(
-            f"{HUB_URL}/api/ingest",
-            json=payload,
-            headers={"Authorization": f"Bearer {INGEST_SECRET}"},
-            timeout=20,
-        )
-        print(payload["race_id"], res.status_code, res.text[:120])
+        try:
+            res = requests.post(
+                f"{HUB_URL}/api/ingest",
+                json=payload,
+                headers={"Authorization": f"Bearer {INGEST_SECRET}"},
+                timeout=20,
+            )
+            print(payload["race_id"], res.status_code, res.text[:120])
+            if res.status_code >= 400:
+                failed += 1
+        except requests.RequestException as e:
+            failed += 1
+            print(f"Ingest failed {payload['race_id']}: {e}")
+    if failed:
+        raise SystemExit(f"{failed} Asbdavani races failed to ingest")
 
 
 if __name__ == "__main__":
